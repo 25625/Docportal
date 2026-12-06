@@ -1,0 +1,6 @@
+{
+  "name": "Document Portal",
+  "description": "Secure zero-export Android client and native document viewer for Document Portal.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
