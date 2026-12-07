@@ -272,7 +272,7 @@ fun PortalScreen(
 
     ModalNavigationDrawer(
         drawerState = drawerState,
-        gesturesEnabled = showMenuControls,
+        gesturesEnabled = drawerState.isOpen,
         drawerContent = {
             PortalSidebarDrawer(
                 activeSection = uiState.activeSection,
