@@ -3,6 +3,10 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Requested at runtime ONLY on Android 9 (API 28) and older for DownloadManager -->
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
 
     <application
         android:name=".DocPortalApplication"
@@ -16,23 +20,26 @@
         android:theme="@style/Theme.DocumentPortal"
         android:usesCleartextTraffic="false">
 
+        <!-- Main full-screen WebView portal activity (handles orientation without recreating) -->
         <activity
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
             android:exported="true"
             android:label="@string/app_name"
-            android:theme="@style/Theme.DocumentPortal">
+            android:theme="@style/Theme.DocumentPortal"
+            android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
 
+        <!-- Protected in-app PDF viewer for inline view-only PDFs (FLAG_SECURE enabled) -->
         <activity
-            android:name=".viewer.DocumentViewerActivity"
+            android:name=".viewer.PdfViewerActivity"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
             android:exported="false"
-            android:label="@string/viewer_title_default"
+            android:label="@string/pdf_viewer_title"
             android:theme="@style/Theme.DocumentPortal" />
     </application>
 
