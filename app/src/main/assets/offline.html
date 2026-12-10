@@ -2,28 +2,40 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>Offline — Document Portal</title>
   <style>
-    :root {
+    :root, :root[data-theme="light"] {
       --primary: #4357C9;
+      --dark: #0F172A;
       --bg: #F3F6F8;
       --card: #FFFFFF;
       --text: #000000;
-      --muted: #334155;
+      --muted: #1F2937;
       --border: #CBD5E1;
+      --accent: #38BDF8;
     }
     @media (prefers-color-scheme: dark) {
-      :root {
-        --bg: #0E1620;
-        --card: #172331;
+      :root:not([data-theme="light"]) {
+        --bg: #0F172A;
+        --card: #1E293B;
         --text: #F1F5F9;
         --muted: #94A3B8;
-        --border: #2B3B4E;
+        --border: #334155;
       }
+    }
+    :root[data-theme="dark"] {
+      --bg: #0F172A;
+      --card: #1E293B;
+      --text: #F1F5F9;
+      --muted: #94A3B8;
+      --border: #334155;
     }
     * {
       box-sizing: border-box;
+      -webkit-user-select: none;
+      user-select: none;
+      -webkit-touch-callout: none;
     }
     html, body {
       margin: 0;
@@ -37,20 +49,18 @@
       justify-content: center;
     }
     .card {
-      width: min(90vw, 380px);
+      width: min(90vw, 400px);
       background: var(--card);
       border: 1px solid var(--border);
       border-radius: 20px;
       padding: 32px 24px;
       text-align: center;
-      box-shadow: 0 10px 28px rgba(14, 22, 32, 0.12);
+      box-shadow: 0 12px 32px rgba(15, 23, 42, 0.08);
     }
-    .icon-badge {
-      width: 68px;
-      height: 68px;
+    .icon-wrap {
+      width: 76px;
+      height: 76px;
       margin: 0 auto 20px;
-      border-radius: 18px;
-      background: var(--primary);
       display: flex;
       align-items: center;
       justify-content: center;
@@ -67,38 +77,60 @@
       color: var(--muted);
       margin: 0 0 24px;
     }
-    .retry-btn {
-      display: block;
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      background: rgba(67, 87, 201, 0.12);
+      color: var(--primary);
+      font-size: 12px;
+      font-weight: 600;
+      margin-bottom: 16px;
+    }
+    @media (prefers-color-scheme: dark) {
+      .pill {
+        background: rgba(56, 189, 248, 0.15);
+        color: var(--accent);
+      }
+    }
+    .btn {
+      display: inline-block;
       width: 100%;
       padding: 14px 20px;
+      border: none;
       border-radius: 12px;
       background: var(--primary);
       color: #FFFFFF;
-      text-decoration: none;
       font-size: 15px;
       font-weight: 600;
+      cursor: pointer;
       -webkit-tap-highlight-color: transparent;
     }
-    .retry-btn:active {
+    .btn:active {
       opacity: 0.88;
+      transform: scale(0.99);
     }
   </style>
 </head>
-<body>
+<body oncontextmenu="return false;">
   <main class="card">
-    <div class="icon-badge" aria-hidden="true">
-      <svg viewBox="0 0 48 48" width="38" height="38" fill="none">
-        <path d="M12 6h15l9 9v25a2 2 0 0 1-2 2H12a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z" fill="#FFFFFF"/>
-        <path d="M27 6v7a2 2 0 0 0 2 2h7l-9-9z" fill="#CBD5F5"/>
-        <rect x="15" y="21" width="16" height="3" rx="1.5" fill="#4357C9"/>
-        <rect x="15" y="27" width="16" height="3" rx="1.5" fill="#4357C9"/>
-        <rect x="15" y="33" width="11" height="3" rx="1.5" fill="#4357C9"/>
+    <div class="icon-wrap" aria-hidden="true">
+      <svg viewBox="0 0 108 108" width="76" height="76">
+        <polygon points="54,8 96,31 96,77 54,100 12,77 12,31" fill="#1E293B" stroke="#38BDF8" stroke-width="4" stroke-linejoin="round"/>
+        <polygon points="54,19 85,36 85,72 54,89 23,72 23,36" fill="#4357C9"/>
+        <rect x="39" y="34" width="30" height="40" rx="6" fill="#FFFFFF"/>
+        <circle cx="54" cy="50" r="5" fill="#0F172A"/>
+        <rect x="51.5" y="53" width="5" height="10" rx="2" fill="#0F172A"/>
       </svg>
     </div>
-    <h1>Can't reach the portal</h1>
-    <p>Please check your internet connection and try again to reconnect to Document Portal.</p>
-    <!-- Navigates to app://retry which MainActivity intercepts to reload the last portal URL -->
-    <a class="retry-btn" href="app://retry">Try again</a>
+    <div class="pill">No Internet Connection</div>
+    <h1>Document Portal Offline</h1>
+    <p>Unable to reach the secure Document Portal server. Check your Wi-Fi or mobile data connection, then tap below to reconnect.</p>
+    <button class="btn" type="button" onclick="if (window.DocPortalBridge && window.DocPortalBridge.retryConnection) { window.DocPortalBridge.retryConnection(); } else { window.location.href = 'https://testingsurya.freedev.app/docs/'; }">
+      Retry Connection
+    </button>
   </main>
 </body>
 </html>

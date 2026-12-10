@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="portal_primary">#4357C9</color>
-    <color name="portal_bar_light">#4357C9</color>
-    <color name="portal_bar_dark">#0E1620</color>
+    <color name="portal_dark">#0F172A</color>
     <color name="portal_background">#F3F6F8</color>
     <color name="portal_card">#FFFFFF</color>
-    <color name="portal_text">#000000</color>
+    <color name="portal_text">#13233A</color>
+    <color name="portal_accent_sky">#38BDF8</color>
 </resources>

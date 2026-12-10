@@ -5,24 +5,29 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- White document silhouette with folded top-right corner, centered inside the 66dp safe zone -->
+    <!-- Outer Hexagon (#1E293B) with #38BDF8 stroke (2.5dp) centered in 66dp safe zone -->
+    <path
+        android:fillColor="#1E293B"
+        android:strokeColor="#38BDF8"
+        android:strokeWidth="2.5"
+        android:strokeLineJoin="round"
+        android:pathData="M54,25 L79.11,39.5 L79.11,68.5 L54,83 L28.89,68.5 L28.89,39.5 Z" />
+
+    <!-- Inner Hexagon (#4357C9) -->
+    <path
+        android:fillColor="#4357C9"
+        android:pathData="M54,31.5 L73.49,42.75 L73.49,65.25 L54,76.5 L34.51,65.25 L34.51,42.75 Z" />
+
+    <!-- Centered White Rounded Document/Vault Rectangle (#FFFFFF) -->
     <path
         android:fillColor="#FFFFFF"
-        android:pathData="M38,28 L60,28 L74,42 L74,76 C74,78.21 72.21,80 70,80 L38,80 C35.79,80 34,78.21 34,76 L34,32 C34,29.79 35.79,28 38,28 Z" />
+        android:pathData="M47.5,41.5 L60.5,41.5 C62.43,41.5 64,43.07 64,45 L64,63 C64,64.93 62.43,66.5 60.5,66.5 L47.5,66.5 C45.57,66.5 44,64.93 44,63 L44,45 C44,43.07 45.57,41.5 47.5,41.5 Z" />
 
-    <!-- Folded corner triangle -->
+    <!-- Small #0F172A Keyhole Circle & Slot in Center -->
     <path
-        android:fillColor="#CBD5F5"
-        android:pathData="M60,28 L60,39 C60,40.66 61.34,42 63,42 L74,42 Z" />
-
-    <!-- Three document lines -->
+        android:fillColor="#0F172A"
+        android:pathData="M54,49.5 A3.2,3.2 0 1,1 53.99,49.5 Z" />
     <path
-        android:fillColor="#4357C9"
-        android:pathData="M42.5,50 L65.5,50 C66.6,50 67.5,50.9 67.5,52 C67.5,53.1 66.6,54 65.5,54 L42.5,54 C41.4,54 40.5,53.1 40.5,52 C40.5,50.9 41.4,50 42.5,50 Z" />
-    <path
-        android:fillColor="#4357C9"
-        android:pathData="M42.5,59 L65.5,59 C66.6,59 67.5,59.9 67.5,61 C67.5,62.1 66.6,63 65.5,63 L42.5,63 C41.4,63 40.5,62.1 40.5,61 C40.5,59.9 41.4,59 42.5,59 Z" />
-    <path
-        android:fillColor="#4357C9"
-        android:pathData="M42.5,68 L57.5,68 C58.6,68 59.5,68.9 59.5,70 C59.5,71.1 58.6,72 57.5,72 L42.5,72 C41.4,72 40.5,71.1 40.5,70 C40.5,68.9 41.4,68 42.5,68 Z" />
+        android:fillColor="#0F172A"
+        android:pathData="M52.7,54.2 L55.3,54.2 L55.9,59.5 C55.9,60.1 55.4,60.5 54.8,60.5 L53.2,60.5 C52.6,60.5 52.1,60.1 52.1,59.5 Z" />
 </vector>
