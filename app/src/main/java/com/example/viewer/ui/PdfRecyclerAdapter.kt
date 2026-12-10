@@ -22,23 +22,21 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
 
 /**
  * Renders PDF pages natively via Android PdfRenderer inside a scrollable RecyclerView.
  * Strictly non-interactive for export (no long-press, no saving, no external apps).
  */
-class PdfRecyclerAdapter(
+class PdfRecyclerAdapter private constructor(
     private val context: Context,
-    pdfFile: File,
+    private val parcelFd: ParcelFileDescriptor,
+    private val pdfRenderer: PdfRenderer,
     private val isDarkTheme: Boolean
 ) : RecyclerView.Adapter<PdfRecyclerAdapter.PdfPageViewHolder>() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val renderLock = Any()
-
-    private val parcelFd: ParcelFileDescriptor =
-        ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY)
-    private val pdfRenderer: PdfRenderer = PdfRenderer(parcelFd)
 
     private val pageCache = object : LruCache<Int, Bitmap>(6) {
         override fun entryRemoved(
@@ -55,9 +53,54 @@ class PdfRecyclerAdapter(
     private var isClosed = false
 
     val pageCount: Int
-        get() = if (isClosed) 0 else pdfRenderer.pageCount
+        get() = synchronized(renderLock) {
+            if (isClosed) 0 else try {
+                pdfRenderer.pageCount
+            } catch (_: Exception) {
+                0
+            }
+        }
 
     override fun getItemCount(): Int = pageCount
+
+    companion object {
+        fun createSafely(
+            context: Context,
+            pdfFile: File,
+            isDarkTheme: Boolean
+        ): Result<PdfRecyclerAdapter> {
+            var fd: ParcelFileDescriptor? = null
+            var renderer: PdfRenderer? = null
+            return try {
+                if (!pdfFile.exists() || pdfFile.length() == 0L) {
+                    throw IOException("PDF file is missing or empty.")
+                }
+                fd = ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY)
+                renderer = PdfRenderer(fd)
+                if (renderer.pageCount <= 0) {
+                    throw IOException("PDF document contains no displayable pages.")
+                }
+                Result.success(
+                    PdfRecyclerAdapter(
+                        context = context,
+                        parcelFd = fd,
+                        pdfRenderer = renderer,
+                        isDarkTheme = isDarkTheme
+                    )
+                )
+            } catch (e: Exception) {
+                try {
+                    renderer?.close()
+                } catch (_: Exception) {
+                }
+                try {
+                    fd?.close()
+                } catch (_: Exception) {
+                }
+                Result.failure(e)
+            }
+        }
+    }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): PdfPageViewHolder {
         val density = parent.resources.displayMetrics.density
@@ -159,7 +202,7 @@ class PdfRecyclerAdapter(
                     page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
                     bitmap
                 }
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 null
             }
         }

@@ -34,7 +34,11 @@ class DocumentViewerViewModel(application: Application) : AndroidViewModel(appli
     private var loadedSlug: String? = null
 
     fun load(slug: String, refererUrl: String, userAgent: String, forceReload: Boolean = false) {
-        if (!forceReload && loadedSlug == slug && _uiState.value is DocumentViewerUiState.Ready) {
+        val existingReady = _uiState.value as? DocumentViewerUiState.Ready
+        val existingPdfMissing = (existingReady?.document as? RenderedDocument.Pdf)?.file?.let {
+            !it.exists() || it.length() == 0L
+        } == true
+        if (!forceReload && loadedSlug == slug && existingReady != null && !existingPdfMissing) {
             return
         }
         loadedSlug = slug
@@ -71,6 +75,11 @@ class DocumentViewerViewModel(application: Application) : AndroidViewModel(appli
         }
     }
 
+    fun reportRenderError(message: String) {
+        cleanupTempFile()
+        _uiState.value = DocumentViewerUiState.Error(message = message, canRetry = true)
+    }
+
     fun cleanupTempFile() {
         SecureCacheManager.deleteFileQuietly(activeTempPdfFile)
         activeTempPdfFile = null
@@ -78,7 +87,6 @@ class DocumentViewerViewModel(application: Application) : AndroidViewModel(appli
 
     override fun onCleared() {
         cleanupTempFile()
-        SecureCacheManager.wipeAll(getApplication())
         super.onCleared()
     }
 }

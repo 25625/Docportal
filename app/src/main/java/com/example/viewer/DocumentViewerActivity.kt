@@ -68,7 +68,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.portal.PortalConfig
 import com.example.security.ScreenSecurityHelper
-import com.example.security.SecureCacheManager
 import com.example.ui.theme.DocumentPortalTheme
 import com.example.viewer.data.RenderedDocument
 import com.example.viewer.ui.ImageNativeRenderer
@@ -162,7 +161,6 @@ class DocumentViewerActivity : ComponentActivity() {
                     },
                     onBackClick = {
                         viewModel.cleanupTempFile()
-                        SecureCacheManager.wipeAll(this@DocumentViewerActivity)
                         finish()
                     },
                     onRetryClick = {
@@ -172,6 +170,9 @@ class DocumentViewerActivity : ComponentActivity() {
                             userAgent = userAgent,
                             forceReload = true
                         )
+                    },
+                    onRenderError = { message ->
+                        viewModel.reportRenderError(message)
                     }
                 )
             }
@@ -182,13 +183,13 @@ class DocumentViewerActivity : ComponentActivity() {
         super.onPause()
         if (isFinishing) {
             viewModel.cleanupTempFile()
-            SecureCacheManager.wipeAll(this)
         }
     }
 
     override fun onDestroy() {
-        viewModel.cleanupTempFile()
-        SecureCacheManager.wipeAll(this)
+        if (isFinishing) {
+            viewModel.cleanupTempFile()
+        }
         super.onDestroy()
     }
 
@@ -229,7 +230,8 @@ private fun DocumentViewerScreen(
     onOpenSpec: (String) -> Unit,
     onRequestSpec: () -> Unit,
     onBackClick: () -> Unit,
-    onRetryClick: () -> Unit
+    onRetryClick: () -> Unit,
+    onRenderError: (String) -> Unit
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
     var blockedNoticeCounter by remember { mutableStateOf(0) }
@@ -296,7 +298,8 @@ private fun DocumentViewerScreen(
                     when (val doc = uiState.document) {
                         is RenderedDocument.Pdf -> PdfNativeRenderer(
                             pdfFile = doc.file,
-                            isDarkTheme = isDarkTheme
+                            isDarkTheme = isDarkTheme,
+                            onRenderError = onRenderError
                         )
 
                         is RenderedDocument.Image -> ImageNativeRenderer(

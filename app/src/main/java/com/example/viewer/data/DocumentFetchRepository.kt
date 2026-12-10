@@ -3,7 +3,9 @@ package com.example.viewer.data
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.pdf.PdfRenderer
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import android.webkit.CookieManager
 import com.example.portal.PortalConfig
 import com.example.security.SecureCacheManager
@@ -12,6 +14,9 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.util.Locale
@@ -160,34 +165,193 @@ class DocumentFetchRepository(
         title: String,
         userAgent: String
     ): DocumentLoadResult {
-        val rawUrl = PortalConfig.buildRawUrl(slug, withDownloadFlag = false)
+        val inlineResult = requestAndHandlePdf(
+            rawUrl = PortalConfig.buildRawUrl(slug, withDownloadFlag = false),
+            viewUrl = viewUrl,
+            title = title,
+            userAgent = userAgent,
+            extraHeaders = mapOf(
+                "Accept" to "application/pdf,*/*;q=0.8",
+                "Sec-Fetch-Dest" to "iframe",
+                APP_VIEW_HEADER to "1"
+            ),
+            allowFallback = true
+        )
+        if (inlineResult != null) {
+            return inlineResult
+        }
+
+        // Inline raw.php returned a non-PDF payload (e.g. HTML wrapper or viewer redirect).
+        // Retry once with the download flag (&dl=1) using the in-app header.
+        val downloadResult = requestAndHandlePdf(
+            rawUrl = PortalConfig.buildRawUrl(slug, withDownloadFlag = true),
+            viewUrl = viewUrl,
+            title = title,
+            userAgent = userAgent,
+            extraHeaders = mapOf(
+                "Accept" to "application/pdf,*/*;q=0.8",
+                APP_VIEW_HEADER to "1"
+            ),
+            allowFallback = false
+        )
+        return downloadResult ?: DocumentLoadResult.Error(
+            "Unable to load this PDF from the portal. Please refresh and try again."
+        )
+    }
+
+    /**
+     * Fetches a PDF endpoint, checks for the `%PDF-` signature (stripping any accidental leading
+     * BOM/whitespace), streams to a private temp file, and validates it with [PdfRenderer] on IO.
+     *
+     * Returns `null` when [allowFallback] is true and the server answered with a non-PDF payload
+     * (e.g. an HTML wrapper) so the caller can retry with `&dl=1`.
+     */
+    private fun requestAndHandlePdf(
+        rawUrl: String,
+        viewUrl: String,
+        title: String,
+        userAgent: String,
+        extraHeaders: Map<String, String>,
+        allowFallback: Boolean
+    ): DocumentLoadResult? {
         val response = executeAllowedGet(
             url = rawUrl,
             userAgent = userAgent,
             referer = viewUrl,
-            extraHeaders = mapOf("Accept" to "application/pdf,*/*;q=0.8")
+            extraHeaders = extraHeaders
         )
         return response.use { res ->
             if (res.code == 401 || res.code == 403) {
                 return@use DocumentLoadResult.AccessDenied("Access denied (HTTP ${res.code}).")
             }
-            if (!res.isSuccessful) {
-                return@use DocumentLoadResult.Error("Failed to fetch PDF (HTTP ${res.code}).")
+            if (res.code in 300..399 && res.header("Location")?.contains("login", ignoreCase = true) == true) {
+                return@use DocumentLoadResult.SessionRequired(
+                    "Your session has expired. Please sign in again."
+                )
             }
+            if (!res.isSuccessful) {
+                return@use if (allowFallback) null else DocumentLoadResult.Error(
+                    "Failed to fetch PDF (HTTP ${res.code})."
+                )
+            }
+
+            val contentType = res.header("Content-Type")
+            val headerFilename = extractFilenameFromHeader(res.header("Content-Disposition"))
+            val resolvedTitle = headerFilename?.takeIf { title.startsWith("Document") } ?: title
             val body = res.body ?: return@use DocumentLoadResult.Error("Empty PDF response.")
-            val tempFile = SecureCacheManager.createTempFile(context, "pdf")
-            try {
-                body.byteStream().use { input ->
+
+            val buffered = BufferedInputStream(body.byteStream(), 16 * 1024)
+            val peekBuf = ByteArray(4096)
+            var peekLen = 0
+            while (peekLen < peekBuf.size) {
+                val read = buffered.read(peekBuf, peekLen, peekBuf.size - peekLen)
+                if (read <= 0) break
+                peekLen += read
+            }
+            if (peekLen == 0) {
+                return@use DocumentLoadResult.Error("Empty PDF response.")
+            }
+
+            val pdfOffset = indexOfPdfHeader(peekBuf, peekLen)
+            if (pdfOffset >= 0) {
+                val tempFile = SecureCacheManager.createTempFile(context, "pdf")
+                try {
                     FileOutputStream(tempFile).use { output ->
-                        input.copyTo(output, bufferSize = 16 * 1024)
+                        output.write(peekBuf, pdfOffset, peekLen - pdfOffset)
+                        buffered.copyTo(output, bufferSize = 16 * 1024)
+                    }
+                    val validationError = validatePdfFile(tempFile)
+                    if (validationError != null) {
+                        SecureCacheManager.deleteFileQuietly(tempFile)
+                        return@use DocumentLoadResult.Error(validationError)
+                    }
+                    return@use DocumentLoadResult.Success(
+                        RenderedDocument.Pdf(title = resolvedTitle, file = tempFile)
+                    )
+                } catch (e: Exception) {
+                    SecureCacheManager.deleteFileQuietly(tempFile)
+                    throw e
+                }
+            }
+
+            // Response is NOT a PDF. Read bounded payload to inspect what the server actually sent.
+            val maxInspectBytes = 8 * 1024 * 1024
+            val baos = ByteArrayOutputStream(minOf(peekLen * 2, 65536))
+            baos.write(peekBuf, 0, peekLen)
+            val chunk = ByteArray(16 * 1024)
+            while (baos.size() < maxInspectBytes) {
+                val read = buffered.read(chunk)
+                if (read <= 0) break
+                val remaining = maxInspectBytes - baos.size()
+                baos.write(chunk, 0, minOf(read, remaining))
+            }
+            val bytes = baos.toByteArray()
+            val snippet = String(bytes, 0, minOf(bytes.size, 8192), Charsets.UTF_8)
+
+            if (looksLikeLoginPage(snippet)) {
+                return@use DocumentLoadResult.SessionRequired(
+                    "Your session has expired. Please sign in again."
+                )
+            }
+
+            // If inline raw.php returned HTML or redirected to view.php, let caller try &dl=1 first.
+            if (allowFallback) {
+                return@use null
+            }
+
+            if (looksLikeAntiBotChallenge(snippet)) {
+                return@use DocumentLoadResult.Error(
+                    "Portal security check required. Please go back, refresh the portal, and open the document again."
+                )
+            }
+
+            // Check if the server actually delivered a different supported file format.
+            val ext = DocumentFormatDetector.extractExtension(headerFilename)
+            var actualKind = DocumentFormatDetector.detectKind(
+                extensionHint = ext,
+                filename = headerFilename,
+                mimeType = contentType
+            )
+            if (actualKind == DocumentKind.UNKNOWN || actualKind == DocumentKind.PDF) {
+                actualKind = DocumentFormatDetector.sniffBytes(bytes)
+            }
+
+            val redirectedToView = res.request.url.encodedPath.contains("view.php", ignoreCase = true)
+            when (actualKind) {
+                DocumentKind.IMAGE -> {
+                    val bitmap = decodeSafeBitmap(bytes)
+                        ?: return@use DocumentLoadResult.Error("Unable to decode document image.")
+                    DocumentLoadResult.Success(
+                        RenderedDocument.Image(resolvedTitle, ext?.uppercase(Locale.US) ?: "IMAGE", bitmap)
+                    )
+                }
+                DocumentKind.HTML -> {
+                    if (redirectedToView) {
+                        DocumentLoadResult.Error(
+                            "Unable to fetch raw PDF content from the portal. Please refresh and try again."
+                        )
+                    } else {
+                        DocumentLoadResult.Error(
+                            "The portal returned an HTML page instead of a valid PDF document."
+                        )
                     }
                 }
-                val resolvedTitle = extractFilenameFromHeader(res.header("Content-Disposition"))
-                    ?.takeIf { title.startsWith("Document") } ?: title
-                DocumentLoadResult.Success(RenderedDocument.Pdf(title = resolvedTitle, file = tempFile))
-            } catch (e: Exception) {
-                SecureCacheManager.deleteFileQuietly(tempFile)
-                throw e
+                DocumentKind.CSV,
+                DocumentKind.XLSX,
+                DocumentKind.DOCX,
+                DocumentKind.PPTX,
+                DocumentKind.ODT,
+                DocumentKind.ODS,
+                DocumentKind.ODP,
+                DocumentKind.RTF,
+                DocumentKind.JSON,
+                DocumentKind.MD -> parsePayloadForKind(actualKind, resolvedTitle, bytes, ext)
+                DocumentKind.LEGACY_BINARY -> DocumentLoadResult.Success(
+                    RenderedDocument.LegacyNotice(resolvedTitle, ".${ext ?: "bin"}")
+                )
+                else -> DocumentLoadResult.Error(
+                    "Unable to render this PDF. The file is not a valid PDF document or may be corrupted."
+                )
             }
         }
     }
@@ -198,13 +362,31 @@ class DocumentFetchRepository(
         meta: ViewMetadata,
         userAgent: String
     ): DocumentLoadResult {
-        val rawUrl = PortalConfig.buildRawUrl(slug, withDownloadFlag = false)
-        val response = executeAllowedGet(
-            url = rawUrl,
+        val inline = executeAllowedGet(
+            url = PortalConfig.buildRawUrl(slug, withDownloadFlag = false),
             userAgent = userAgent,
             referer = viewUrl,
-            extraHeaders = mapOf("Accept" to "image/*,*/*;q=0.8")
+            extraHeaders = mapOf(
+                "Accept" to "image/*,*/*;q=0.8",
+                "Sec-Fetch-Dest" to "image",
+                APP_VIEW_HEADER to "1"
+            )
         )
+        val inlineType = inline.header("Content-Type").orEmpty().lowercase(Locale.US)
+        val response = if (inline.isSuccessful && !inlineType.startsWith("text/html")) {
+            inline
+        } else {
+            inline.close()
+            executeAllowedGet(
+                url = PortalConfig.buildRawUrl(slug, withDownloadFlag = true),
+                userAgent = userAgent,
+                referer = viewUrl,
+                extraHeaders = mapOf(
+                    "Accept" to "image/*,*/*;q=0.8",
+                    APP_VIEW_HEADER to "1"
+                )
+            )
+        }
         return response.use { res ->
             if (res.code == 401 || res.code == 403) {
                 return@use DocumentLoadResult.AccessDenied("Access denied (HTTP ${res.code}).")
@@ -316,11 +498,7 @@ class DocumentFetchRepository(
 
             onStageChanged("render")
             return when (detectedKind) {
-                DocumentKind.PDF -> {
-                    val tempFile = SecureCacheManager.createTempFile(context, "pdf")
-                    FileOutputStream(tempFile).use { it.write(bytes) }
-                    DocumentLoadResult.Success(RenderedDocument.Pdf(resolvedTitle, tempFile))
-                }
+                DocumentKind.PDF -> writeAndValidatePdfBytes(resolvedTitle, bytes)
                 DocumentKind.IMAGE -> {
                     val bitmap = decodeSafeBitmap(bytes)
                         ?: return DocumentLoadResult.Error("Unable to decode image.")
@@ -329,9 +507,16 @@ class DocumentFetchRepository(
                     )
                 }
                 DocumentKind.HTML -> {
-                    DocumentLoadResult.Success(
-                        RenderedDocument.Html(resolvedTitle, "", openInPortalUrl = viewUrl)
-                    )
+                    val snippet = String(bytes, 0, minOf(bytes.size, 8192), Charsets.UTF_8)
+                    if (looksLikeLoginPage(snippet)) {
+                        DocumentLoadResult.SessionRequired(
+                            "Your session has expired. Please sign in again."
+                        )
+                    } else {
+                        DocumentLoadResult.Success(
+                            RenderedDocument.Html(resolvedTitle, "", openInPortalUrl = viewUrl)
+                        )
+                    }
                 }
                 else -> parsePayloadForKind(detectedKind, resolvedTitle, bytes, ext)
             }
@@ -525,15 +710,13 @@ class DocumentFetchRepository(
             .firstOrNull { it.isNotBlank() && !it.equals("Document Portal", ignoreCase = true) }
             ?: slug
 
-        // 2. Detect filename / extension from known attributes or text patterns
+        // 2. Detect filename / extension from document title or explicit file attributes only
+        // (Avoid scanning arbitrary HTML where favicons, scripts, or linked source specs appear.)
         val filenameMatch = Regex(
             """([A-Za-z0-9_\-.\s()]+\.(pdf|png|jpe?g|gif|webp|html?|csv|xlsx|docx|pptx|odt|ods|odp|rtf|txt|md|markdown|json|doc|xls|ppt))\b""",
             RegexOption.IGNORE_CASE
         ).find(rawTitle) ?: Regex(
             """(?:data-filename|data-file|download)=["']([^"']+\.[a-z0-9]{2,8})["']""",
-            RegexOption.IGNORE_CASE
-        ).find(html) ?: Regex(
-            """([A-Za-z0-9_\-.]+\.(pdf|png|jpe?g|gif|webp|html?|csv|xlsx|docx|pptx|odt|ods|odp|rtf|txt|md|markdown|json|doc|xls|ppt))\b""",
             RegexOption.IGNORE_CASE
         ).find(html)
 
@@ -559,19 +742,11 @@ class DocumentFetchRepository(
             mimeType = mimeAttr
         )
 
-        // Check if view.php embedded an iframe or img pointing to raw.php
+        // Only treat explicit <img src="...raw.php..."> as IMAGE; leave ambiguous <iframe> embeds
+        // as UNKNOWN so fetchAndAutoDetect inspects the actual Content-Type and magic bytes.
         if (kind == DocumentKind.UNKNOWN) {
-            when {
-                Regex("""<iframe[^>]+raw\.php""", RegexOption.IGNORE_CASE).containsMatchIn(html) -> {
-                    if (html.contains("pdf", ignoreCase = true)) {
-                        kind = DocumentKind.PDF
-                    } else {
-                        kind = DocumentKind.HTML
-                    }
-                }
-                Regex("""<img[^>]+raw\.php""", RegexOption.IGNORE_CASE).containsMatchIn(html) -> {
-                    kind = DocumentKind.IMAGE
-                }
+            if (Regex("""<img[^>]+raw\.php""", RegexOption.IGNORE_CASE).containsMatchIn(html)) {
+                kind = DocumentKind.IMAGE
             }
         }
 
@@ -609,10 +784,98 @@ class DocumentFetchRepository(
             .trim()
     }
 
+    private fun writeAndValidatePdfBytes(title: String, bytes: ByteArray): DocumentLoadResult {
+        val pdfOffset = indexOfPdfHeader(bytes, minOf(bytes.size, 1024))
+        if (pdfOffset < 0) {
+            return DocumentLoadResult.Error(
+                "Unable to render this PDF. The file is not a valid PDF document or may be corrupted."
+            )
+        }
+        val tempFile = SecureCacheManager.createTempFile(context, "pdf")
+        return try {
+            FileOutputStream(tempFile).use { out ->
+                out.write(bytes, pdfOffset, bytes.size - pdfOffset)
+            }
+            val validationError = validatePdfFile(tempFile)
+            if (validationError != null) {
+                SecureCacheManager.deleteFileQuietly(tempFile)
+                DocumentLoadResult.Error(validationError)
+            } else {
+                DocumentLoadResult.Success(RenderedDocument.Pdf(title = title, file = tempFile))
+            }
+        } catch (e: Exception) {
+            SecureCacheManager.deleteFileQuietly(tempFile)
+            throw e
+        }
+    }
+
+    /**
+     * Searches the leading bytes (up to 1024 bytes) for the `%PDF-` header so that
+     * accidental PHP BOM/whitespace prefixes are stripped cleanly.
+     */
+    private fun indexOfPdfHeader(bytes: ByteArray, length: Int): Int {
+        val limit = minOf(length, 1024) - 5
+        if (limit < 0) return -1
+        for (i in 0..limit) {
+            if (bytes[i] == 0x25.toByte() && // '%'
+                bytes[i + 1] == 0x50.toByte() && // 'P'
+                bytes[i + 2] == 0x44.toByte() && // 'D'
+                bytes[i + 3] == 0x46.toByte() && // 'F'
+                bytes[i + 4] == 0x2D.toByte() // '-'
+            ) {
+                return i
+            }
+        }
+        return -1
+    }
+
+    /**
+     * Verifies on an IO thread that Android's [PdfRenderer] can actually open and parse [file]
+     * before handing it off to the UI layer. Returns `null` if valid, or a user-facing error.
+     */
+    private fun validatePdfFile(file: File): String? {
+        if (!file.exists() || file.length() == 0L) {
+            return "The downloaded PDF file is empty."
+        }
+        var fd: ParcelFileDescriptor? = null
+        var renderer: PdfRenderer? = null
+        return try {
+            fd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+            renderer = PdfRenderer(fd)
+            if (renderer.pageCount <= 0) {
+                "This PDF document has no displayable pages."
+            } else {
+                null
+            }
+        } catch (_: SecurityException) {
+            "This PDF is password-protected and cannot be opened in the native viewer."
+        } catch (_: IOException) {
+            "Unable to render this PDF. The file may be corrupted or use an unsupported PDF format."
+        } catch (e: Exception) {
+            e.message ?: "Unable to render this PDF document."
+        } finally {
+            try {
+                renderer?.close()
+            } catch (_: Exception) {
+            }
+            try {
+                fd?.close()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     private fun looksLikeLoginPage(html: String): Boolean {
         val lower = html.lowercase(Locale.US)
         val hasPasswordField = lower.contains("type=\"password\"") || lower.contains("type='password'")
         val hasRawRef = lower.contains("raw.php")
         return hasPasswordField && !hasRawRef
+    }
+
+    private fun looksLikeAntiBotChallenge(html: String): Boolean {
+        val lower = html.lowercase(Locale.US)
+        return lower.contains("slowaes") ||
+            (lower.contains("aes.js") && lower.contains("tonumbers")) ||
+            lower.contains("__test=")
     }
 }

@@ -43,6 +43,7 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -77,11 +78,32 @@ private val NoOpActionModeCallback = object : ActionMode.Callback {
 @Composable
 fun PdfNativeRenderer(
     pdfFile: File,
-    isDarkTheme: Boolean
+    isDarkTheme: Boolean,
+    onRenderError: (String) -> Unit
 ) {
     val context = LocalContext.current
-    val adapter = remember(pdfFile, isDarkTheme) {
-        PdfRecyclerAdapter(context = context, pdfFile = pdfFile, isDarkTheme = isDarkTheme)
+    val adapterResult = remember(pdfFile, isDarkTheme) {
+        PdfRecyclerAdapter.createSafely(
+            context = context,
+            pdfFile = pdfFile,
+            isDarkTheme = isDarkTheme
+        )
+    }
+
+    val adapter = adapterResult.getOrNull()
+    if (adapter == null) {
+        val error = adapterResult.exceptionOrNull()
+        val message = when (error) {
+            is SecurityException ->
+                "This PDF is password-protected and cannot be opened in the native viewer."
+            else ->
+                "Unable to load this PDF document. The file may be corrupted or in an unsupported format."
+        }
+        LaunchedEffect(adapterResult) {
+            onRenderError(message)
+        }
+        Box(modifier = Modifier.fillMaxSize())
+        return
     }
 
     DisposableEffect(adapter) {
@@ -107,6 +129,11 @@ fun PdfNativeRenderer(
                 clipToPadding = false
                 val pad = (8 * resources.displayMetrics.density).toInt()
                 setPadding(0, pad, 0, pad)
+            }
+        },
+        update = { recyclerView ->
+            if (recyclerView.adapter !== adapter) {
+                recyclerView.adapter = adapter
             }
         }
     )
