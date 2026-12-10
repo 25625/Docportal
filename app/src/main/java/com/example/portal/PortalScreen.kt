@@ -1,7 +1,9 @@
 package com.example.portal
 
 import android.annotation.SuppressLint
+import android.content.ActivityNotFoundException
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -45,6 +47,9 @@ import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.Inbox
+import androidx.compose.material.icons.filled.LocalLibrary
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Menu
@@ -53,6 +58,9 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Group
+import androidx.compose.material.icons.outlined.Groups
+import androidx.compose.material.icons.outlined.Inbox
+import androidx.compose.material.icons.outlined.LocalLibrary
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material3.AlertDialog
@@ -103,7 +111,7 @@ class PortalJsBridge(
     private val onRetryConnection: () -> Unit,
     private val onBlockedDownload: () -> Unit,
     private val onBlockedExternal: () -> Unit,
-    private val onStateChanged: (section: String, loggedIn: Boolean, isAdmin: Boolean, title: String) -> Unit
+    private val onStateChanged: (section: String, loggedIn: Boolean, isAdmin: Boolean, title: String, requests: Int) -> Unit
 ) {
     @JavascriptInterface
     fun openDocument(slug: String) {
@@ -129,8 +137,20 @@ class PortalJsBridge(
     }
 
     @JavascriptInterface
-    fun onPortalStateChanged(section: String, loggedIn: Boolean, isAdmin: Boolean, title: String) {
-        onStateChanged(section, loggedIn, isAdmin, title)
+    fun onPortalStateChanged(section: String, loggedIn: Boolean, isAdmin: Boolean, title: String, requests: Int) {
+        onStateChanged(section, loggedIn, isAdmin, title, requests)
+    }
+}
+
+/**
+ * Opens a link that is not part of the portal (another website, mailto:, tel:) in the
+ * matching app on the phone, usually the browser.
+ */
+fun openOutsideApp(context: Context, uri: Uri, onNoApp: () -> Unit) {
+    try {
+        context.startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    } catch (e: ActivityNotFoundException) {
+        onNoApp()
     }
 }
 
@@ -250,17 +270,17 @@ fun PortalScreen(
                     webView.loadUrl(PortalConfig.PORTAL_BASE_URL)
                 }
             } else {
-                val sectionKey = when (section) {
-                    PortalSection.OVERVIEW -> "overview"
-                    PortalSection.DOCUMENTS -> "documents"
-                    PortalSection.USERS -> "users"
-                    PortalSection.ACTIVITY_LOG -> "activity"
-                    PortalSection.ACCOUNT -> "account"
+                val path = when (section) {
+                    PortalSection.OVERVIEW -> "home.php"
+                    PortalSection.DOCUMENTS -> "dashboard.php"
+                    PortalSection.SPEC_LIBRARY -> "library.php"
+                    PortalSection.REQUESTS -> "requests.php"
+                    PortalSection.ACCOUNT -> "account.php"
+                    PortalSection.USERS -> "admin/users.php"
+                    PortalSection.GROUPS -> "admin/groups.php"
+                    PortalSection.ACTIVITY_LOG -> "admin/log.php"
                 }
-                webView.evaluateJavascript(
-                    "window.__dpNavigateSection && window.__dpNavigateSection('$sectionKey');",
-                    null
-                )
+                webView.loadUrl(PortalConfig.PORTAL_BASE_URL + path)
             }
         }
     }
@@ -277,6 +297,7 @@ fun PortalScreen(
             PortalSidebarDrawer(
                 activeSection = uiState.activeSection,
                 isAdmin = uiState.isAdmin,
+                requestsWaiting = uiState.requestsWaiting,
                 isDarkTheme = isDarkTheme,
                 onSelectSection = navigateToSection,
                 onToggleDarkMode = { viewModel.toggleDarkMode(isDarkTheme) },
@@ -466,8 +487,8 @@ private fun createSecurePortalSwipeWebView(
             onBlockedExternal = {
                 post { viewModel.showMessage(externalBlockedMsg) }
             },
-            onStateChanged = { section, loggedIn, isAdmin, title ->
-                post { viewModel.onPortalStateSynced(section, loggedIn, isAdmin, title) }
+            onStateChanged = { section, loggedIn, isAdmin, title, requests ->
+                post { viewModel.onPortalStateSynced(section, loggedIn, isAdmin, title, requests) }
             }
         )
         addJavascriptInterface(bridge, "DocPortalBridge")
@@ -500,9 +521,9 @@ private fun createSecurePortalSwipeWebView(
                     return false
                 }
 
-                // 4. Enforce strict HTTPS host allowlist (block external URLs & intents)
+                // 4. Links outside the portal open in the phone's browser (or mail / phone app)
                 if (!PortalConfig.isAllowedPortalUrl(targetUri)) {
-                    viewModel.showMessage(externalBlockedMsg)
+                    openOutsideApp(view.context, targetUri) { viewModel.showMessage(externalBlockedMsg) }
                     return true
                 }
 
@@ -736,6 +757,7 @@ private fun PortalTopBar(
 private fun PortalSidebarDrawer(
     activeSection: PortalSection,
     isAdmin: Boolean,
+    requestsWaiting: Int,
     isDarkTheme: Boolean,
     onSelectSection: (PortalSection) -> Unit,
     onToggleDarkMode: () -> Unit,
@@ -837,7 +859,58 @@ private fun PortalSidebarDrawer(
                     .testTag("drawer_nav_documents")
             )
 
-            // Administration Section (Users, Activity Log — shown for admins)
+            NavigationDrawerItem(
+                label = { Text(stringResource(R.string.nav_spec_library)) },
+                selected = activeSection == PortalSection.SPEC_LIBRARY,
+                onClick = { onSelectSection(PortalSection.SPEC_LIBRARY) },
+                icon = {
+                    Icon(
+                        imageVector = if (activeSection == PortalSection.SPEC_LIBRARY) {
+                            Icons.Filled.LocalLibrary
+                        } else {
+                            Icons.Outlined.LocalLibrary
+                        },
+                        contentDescription = stringResource(R.string.nav_spec_library)
+                    )
+                },
+                colors = itemColors,
+                modifier = Modifier
+                    .padding(NavigationDrawerItemDefaults.ItemPadding)
+                    .testTag("drawer_nav_library")
+            )
+
+            NavigationDrawerItem(
+                label = { Text(stringResource(R.string.nav_requests)) },
+                selected = activeSection == PortalSection.REQUESTS,
+                onClick = { onSelectSection(PortalSection.REQUESTS) },
+                icon = {
+                    Icon(
+                        imageVector = if (activeSection == PortalSection.REQUESTS) {
+                            Icons.Filled.Inbox
+                        } else {
+                            Icons.Outlined.Inbox
+                        },
+                        contentDescription = stringResource(R.string.nav_requests)
+                    )
+                },
+                badge = if (requestsWaiting > 0) {
+                    {
+                        Text(
+                            text = requestsWaiting.toString(),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                } else {
+                    null
+                },
+                colors = itemColors,
+                modifier = Modifier
+                    .padding(NavigationDrawerItemDefaults.ItemPadding)
+                    .testTag("drawer_nav_requests")
+            )
+
+            // Administration Section (Users, Groups, Activity Log — shown for admins)
             if (isAdmin) {
                 HorizontalDivider(
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
@@ -863,6 +936,26 @@ private fun PortalSidebarDrawer(
                     modifier = Modifier
                         .padding(NavigationDrawerItemDefaults.ItemPadding)
                         .testTag("drawer_nav_users")
+                )
+
+                NavigationDrawerItem(
+                    label = { Text(stringResource(R.string.nav_groups)) },
+                    selected = activeSection == PortalSection.GROUPS,
+                    onClick = { onSelectSection(PortalSection.GROUPS) },
+                    icon = {
+                        Icon(
+                            imageVector = if (activeSection == PortalSection.GROUPS) {
+                                Icons.Filled.Groups
+                            } else {
+                                Icons.Outlined.Groups
+                            },
+                            contentDescription = stringResource(R.string.nav_groups)
+                        )
+                    },
+                    colors = itemColors,
+                    modifier = Modifier
+                        .padding(NavigationDrawerItemDefaults.ItemPadding)
+                        .testTag("drawer_nav_groups")
                 )
 
                 NavigationDrawerItem(

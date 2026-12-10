@@ -1,5 +1,10 @@
 package com.example.viewer
 
+import android.net.Uri
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import com.example.MainActivity
+import com.example.viewer.data.SourceSpec
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
@@ -120,6 +125,27 @@ class DocumentViewerActivity : ComponentActivity() {
                 DocumentViewerScreen(
                     uiState = uiState,
                     isDarkTheme = isDark,
+                    onOpenSpec = { specSlug ->
+                        startActivity(
+                            createIntent(
+                                context = this@DocumentViewerActivity,
+                                slug = specSlug,
+                                refererUrl = refererUrl,
+                                userAgent = userAgent,
+                                darkModeOverride = darkOverride
+                            )
+                        )
+                    },
+                    onRequestSpec = {
+                        // Requests are made in the Spec library, inside the main portal screen.
+                        startActivity(
+                            Intent(this@DocumentViewerActivity, MainActivity::class.java).apply {
+                                data = Uri.parse(PortalConfig.PORTAL_BASE_URL + "library.php")
+                                addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                            }
+                        )
+                        finish()
+                    },
                     onBackClick = {
                         viewModel.cleanupTempFile()
                         SecureCacheManager.wipeAll(this@DocumentViewerActivity)
@@ -186,6 +212,8 @@ class DocumentViewerActivity : ComponentActivity() {
 private fun DocumentViewerScreen(
     uiState: DocumentViewerUiState,
     isDarkTheme: Boolean,
+    onOpenSpec: (String) -> Unit,
+    onRequestSpec: () -> Unit,
     onBackClick: () -> Unit,
     onRetryClick: () -> Unit
 ) {
@@ -214,11 +242,20 @@ private fun DocumentViewerScreen(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         topBar = {
-            ViewerTopBar(
-                title = title,
-                formatBadge = formatBadge,
-                onBackClick = onBackClick
-            )
+            Column {
+                ViewerTopBar(
+                    title = title,
+                    formatBadge = formatBadge,
+                    onBackClick = onBackClick
+                )
+                if (uiState is DocumentViewerUiState.Ready && uiState.sources.isNotEmpty()) {
+                    SourceSpecsBar(
+                        sources = uiState.sources,
+                        onOpenSpec = onOpenSpec,
+                        onRequestSpec = onRequestSpec
+                    )
+                }
+            }
         }
     ) { innerPadding ->
         Box(
@@ -272,6 +309,53 @@ private fun DocumentViewerScreen(
                         is RenderedDocument.LegacyNotice -> LegacyFormatNoticeView(
                             extension = doc.extension
                         )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** "Source spec" row: the original specifications linked to this document. */
+@Composable
+private fun SourceSpecsBar(
+    sources: List<SourceSpec>,
+    onOpenSpec: (String) -> Unit,
+    onRequestSpec: () -> Unit
+) {
+    Surface(color = MaterialTheme.colorScheme.surfaceVariant) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = stringResource(R.string.viewer_source_specs),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            sources.forEach { spec ->
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(
+                    text = spec.title,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                when (spec.access) {
+                    "open" -> TextButton(onClick = { onOpenSpec(spec.slug) }) {
+                        Text(stringResource(R.string.viewer_source_open))
+                    }
+                    "waiting" -> Text(
+                        text = stringResource(R.string.viewer_source_waiting),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.tertiary
+                    )
+                    else -> TextButton(onClick = onRequestSpec) {
+                        Text(stringResource(R.string.viewer_source_request))
                     }
                 }
             }

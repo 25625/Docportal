@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.security.SecureCacheManager
+import com.example.viewer.data.SourceSpec
 import com.example.viewer.data.DocumentFetchRepository
 import com.example.viewer.data.DocumentLoadResult
 import com.example.viewer.data.RenderedDocument
@@ -15,7 +16,10 @@ import java.io.File
 
 sealed interface DocumentViewerUiState {
     data class Loading(val stage: String = "auth") : DocumentViewerUiState
-    data class Ready(val document: RenderedDocument) : DocumentViewerUiState
+    data class Ready(
+        val document: RenderedDocument,
+        val sources: List<SourceSpec> = emptyList()
+    ) : DocumentViewerUiState
     data class Error(val message: String, val canRetry: Boolean = true) : DocumentViewerUiState
 }
 
@@ -52,7 +56,7 @@ class DocumentViewerViewModel(application: Application) : AndroidViewModel(appli
                     if (doc is RenderedDocument.Pdf) {
                         activeTempPdfFile = doc.file
                     }
-                    _uiState.value = DocumentViewerUiState.Ready(doc)
+                    _uiState.value = DocumentViewerUiState.Ready(doc, result.sources)
                 }
                 is DocumentLoadResult.AccessDenied -> {
                     _uiState.value = DocumentViewerUiState.Error(result.message, canRetry = false)

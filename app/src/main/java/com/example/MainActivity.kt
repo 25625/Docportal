@@ -160,6 +160,15 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** The viewer sends people here (e.g. to the Spec library to request access). */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        val target = intent.data ?: return
+        if (PortalConfig.isAllowedPortalUrl(target)) {
+            webViewHolder.webView?.loadUrl(target.toString())
+        }
+    }
+
     override fun onPause() {
         super.onPause()
         CookieManager.getInstance().flush()

@@ -1,6 +1,7 @@
 package com.example.viewer.ui
 
 import android.annotation.SuppressLint
+import com.example.portal.openOutsideApp
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
@@ -230,7 +231,13 @@ fun SandboxedHtmlNativeRenderer(
                         if (url.startsWith("about:blank")) {
                             return false
                         }
-                        // Block ALL external navigation from sandboxed HTML
+                        // Web links (e.g. "Open in EDA Playground") open in the phone's browser;
+                        // the document itself never navigates away.
+                        val scheme = request.url?.scheme?.lowercase().orEmpty()
+                        if (request.isForMainFrame && (scheme == "https" || scheme == "http")) {
+                            openOutsideApp(view.context, request.url) { onBlockedAction() }
+                            return true
+                        }
                         onBlockedAction()
                         return true
                     }

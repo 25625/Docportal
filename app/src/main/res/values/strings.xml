@@ -2,6 +2,9 @@
     <string name="app_name">Document Portal</string>
     <string name="nav_overview">Overview</string>
     <string name="nav_documents">Documents</string>
+    <string name="nav_spec_library">Spec Library</string>
+    <string name="nav_requests">Requests</string>
+    <string name="nav_groups">Groups</string>
     <string name="nav_users">Users</string>
     <string name="nav_activity_log">Activity Log</string>
     <string name="nav_account">Account</string>
@@ -21,9 +24,13 @@
     <string name="dialog_alert_title">Portal Notice</string>
     <string name="security_badge">Protected View</string>
     <string name="security_download_blocked">Downloads are disabled by security policy.</string>
-    <string name="security_external_blocked">External links are blocked to keep documents inside the portal.</string>
+    <string name="security_external_blocked">No app on this phone can open that link.</string>
     <string name="security_export_blocked">Exporting and sharing are disabled.</string>
     <string name="viewer_title_default">Document</string>
+    <string name="viewer_source_specs">Source spec:</string>
+    <string name="viewer_source_open">Open</string>
+    <string name="viewer_source_request">Request access</string>
+    <string name="viewer_source_waiting">Request waiting</string>
     <string name="viewer_loading_auth">Verifying permission and logging access…</string>
     <string name="viewer_loading_content">Loading secure document…</string>
     <string name="viewer_loading_rendering">Preparing native view…</string>
