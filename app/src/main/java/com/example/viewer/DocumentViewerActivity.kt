@@ -1,8 +1,6 @@
 package com.example.viewer
 
 import android.net.Uri
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import com.example.MainActivity
 import com.example.viewer.data.SourceSpec
 import android.content.Context
@@ -12,12 +10,15 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -33,11 +34,16 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -51,6 +57,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -334,47 +341,144 @@ private fun DocumentViewerScreen(
     }
 }
 
-/** "Source spec" row: the original specifications linked to this document. */
+/** Single-line "Source specs" row; uses a dropdown when multiple specs are linked. */
 @Composable
 private fun SourceSpecsBar(
     sources: List<SourceSpec>,
     onOpenSpec: (String) -> Unit,
     onRequestSpec: () -> Unit
 ) {
+    if (sources.isEmpty()) return
+    var selectedIndex by remember(sources) { mutableIntStateOf(0) }
+    var menuExpanded by remember(sources) { mutableStateOf(false) }
+    val activeSpec = sources.getOrElse(selectedIndex) { sources.first() }
+
     Surface(color = MaterialTheme.colorScheme.surfaceVariant) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(horizontal = 12.dp, vertical = 6.dp)
+                .testTag("viewer_source_specs_bar"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text(
-                text = stringResource(R.string.viewer_source_specs),
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+            Icon(
+                imageVector = Icons.Filled.Description,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(16.dp)
             )
-            sources.forEach { spec ->
-                Spacer(modifier = Modifier.width(10.dp))
+            Text(
+                text = if (sources.size > 1) {
+                    stringResource(R.string.viewer_source_specs_plural)
+                } else {
+                    stringResource(R.string.viewer_source_specs)
+                },
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
+            )
+
+            if (sources.size == 1) {
                 Text(
-                    text = spec.title,
+                    text = activeSpec.title,
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            } else {
+                Box(modifier = Modifier.weight(1f)) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { menuExpanded = true }
+                            .testTag("viewer_source_spec_dropdown")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = activeSpec.title,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Icon(
+                                imageVector = Icons.Filled.ArrowDropDown,
+                                contentDescription = stringResource(R.string.viewer_source_select_desc),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false }
+                    ) {
+                        sources.forEachIndexed { idx, spec ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = spec.title,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                onClick = {
+                                    selectedIndex = idx
+                                    menuExpanded = false
+                                },
+                                modifier = Modifier.testTag("viewer_source_spec_option_$idx")
+                            )
+                        }
+                    }
+                }
+            }
+
+            when (activeSpec.access) {
+                "open" -> FilledTonalButton(
+                    onClick = { onOpenSpec(activeSpec.slug) },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    modifier = Modifier
+                        .height(34.dp)
+                        .testTag("viewer_source_open_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.viewer_source_open),
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1
+                    )
+                }
+                "waiting" -> Text(
+                    text = stringResource(R.string.viewer_source_waiting),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.tertiary,
                     maxLines = 1
                 )
-                Spacer(modifier = Modifier.width(4.dp))
-                when (spec.access) {
-                    "open" -> TextButton(onClick = { onOpenSpec(spec.slug) }) {
-                        Text(stringResource(R.string.viewer_source_open))
-                    }
-                    "waiting" -> Text(
-                        text = stringResource(R.string.viewer_source_waiting),
+                else -> FilledTonalButton(
+                    onClick = onRequestSpec,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    modifier = Modifier
+                        .height(34.dp)
+                        .testTag("viewer_source_request_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.viewer_source_request),
                         style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.tertiary
+                        maxLines = 1
                     )
-                    else -> TextButton(onClick = onRequestSpec) {
-                        Text(stringResource(R.string.viewer_source_request))
-                    }
                 }
             }
         }

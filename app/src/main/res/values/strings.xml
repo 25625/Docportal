@@ -28,6 +28,8 @@
     <string name="security_export_blocked">Exporting and sharing are disabled.</string>
     <string name="viewer_title_default">Document</string>
     <string name="viewer_source_specs">Source spec:</string>
+    <string name="viewer_source_specs_plural">Source specs:</string>
+    <string name="viewer_source_select_desc">Select source specification</string>
     <string name="viewer_source_open">Open</string>
     <string name="viewer_source_request">Request access</string>
     <string name="viewer_source_waiting">Request waiting</string>

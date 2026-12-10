@@ -8,6 +8,8 @@ import android.graphics.Bitmap
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.view.MotionEvent
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
@@ -16,9 +18,14 @@ import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.ByteArrayInputStream
+import java.util.concurrent.TimeUnit
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
@@ -111,7 +118,8 @@ class PortalJsBridge(
     private val onRetryConnection: () -> Unit,
     private val onBlockedDownload: () -> Unit,
     private val onBlockedExternal: () -> Unit,
-    private val onStateChanged: (section: String, loggedIn: Boolean, isAdmin: Boolean, title: String, requests: Int) -> Unit
+    private val onStateChanged: (section: String, loggedIn: Boolean, isAdmin: Boolean, title: String, requests: Int) -> Unit,
+    private val onScrollStateChanged: (canPullToRefresh: Boolean) -> Unit
 ) {
     @JavascriptInterface
     fun openDocument(slug: String) {
@@ -139,6 +147,89 @@ class PortalJsBridge(
     @JavascriptInterface
     fun onPortalStateChanged(section: String, loggedIn: Boolean, isAdmin: Boolean, title: String, requests: Int) {
         onStateChanged(section, loggedIn, isAdmin, title, requests)
+    }
+
+    @JavascriptInterface
+    fun onScrollStateChanged(canPullToRefresh: Boolean) {
+        onScrollStateChanged.invoke(canPullToRefresh)
+    }
+}
+
+/**
+ * Scroll-safe SwipeRefreshLayout for WebView:
+ * - Only allows pull-to-refresh when a touch gesture starts strictly at the very top.
+ * - Immediately yields to WebView for upward drags, horizontal/diagonal drags, and multi-touch.
+ * - Requires a deliberate vertical pull so normal scrolling never triggers accidental refreshes.
+ */
+private class PortalSwipeRefreshLayout(context: Context) : SwipeRefreshLayout(context) {
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+    private var downX = 0f
+    private var downY = 0f
+    private var gestureStartedAtTop = false
+    private var gestureBlocked = false
+
+    override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = ev.x
+                downY = ev.y
+                gestureBlocked = false
+                gestureStartedAtTop = isEnabled && !isRefreshing && !canChildScrollUp()
+                if (gestureStartedAtTop) {
+                    super.onInterceptTouchEvent(ev)
+                }
+                return false
+            }
+
+            MotionEvent.ACTION_MOVE -> {
+                if (!gestureStartedAtTop || gestureBlocked || !isEnabled || isRefreshing) {
+                    return false
+                }
+                if (ev.pointerCount > 1) {
+                    gestureBlocked = true
+                    return false
+                }
+                val dx = kotlin.math.abs(ev.x - downX)
+                val dy = ev.y - downY
+                if (dy < -touchSlop) {
+                    // User is scrolling down the page (finger dragging upward)
+                    gestureBlocked = true
+                    return false
+                }
+                if (dx > touchSlop && dy < dx * 2.5f) {
+                    // Horizontal or diagonal gesture (e.g. wide table scroll)
+                    gestureBlocked = true
+                    return false
+                }
+                if (dy < touchSlop * 3f) {
+                    return false
+                }
+                if (canChildScrollUp()) {
+                    gestureBlocked = true
+                    return false
+                }
+                return super.onInterceptTouchEvent(ev)
+            }
+
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                val hadStarted = gestureStartedAtTop
+                gestureStartedAtTop = false
+                gestureBlocked = false
+                return if (hadStarted) super.onInterceptTouchEvent(ev) else false
+            }
+
+            else -> {
+                if (ev.pointerCount > 1) {
+                    gestureBlocked = true
+                    return false
+                }
+                return if (gestureStartedAtTop && !gestureBlocked) {
+                    super.onInterceptTouchEvent(ev)
+                } else {
+                    false
+                }
+            }
+        }
     }
 }
 
@@ -376,6 +467,10 @@ fun PortalScreen(
                         swipeLayout.setProgressBackgroundColorSchemeColor(surfaceColorInt)
                         webViewHolder.isDarkTheme = isDarkTheme
                         webViewHolder.webView?.setBackgroundColor(backgroundColorInt)
+                        val isViewPage = uiState.currentUrl.contains("view.php", ignoreCase = true)
+                        if (swipeLayout.isEnabled != !isViewPage) {
+                            swipeLayout.isEnabled = !isViewPage
+                        }
                         if (swipeLayout.isRefreshing != uiState.isRefreshing) {
                             swipeLayout.isRefreshing = uiState.isRefreshing
                         }
@@ -390,6 +485,8 @@ class WebViewHolder {
     var webView: WebView? = null
     var swipeRefreshLayout: SwipeRefreshLayout? = null
     var isDarkTheme: Boolean = false
+    @Volatile
+    var canPullToRefresh: Boolean = false
 }
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -408,13 +505,15 @@ private fun createSecurePortalSwipeWebView(
         fileChooserParams: WebChromeClient.FileChooserParams?
     ) -> Boolean
 ): SwipeRefreshLayout {
-    val swipeLayout = SwipeRefreshLayout(context).apply {
+    val density = context.resources.displayMetrics.density
+    val swipeLayout = PortalSwipeRefreshLayout(context).apply {
         layoutParams = ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT
         )
         setColorSchemeColors(primaryColorInt)
         setProgressBackgroundColorSchemeColor(surfaceColorInt)
+        setDistanceToTriggerSync((160 * density).toInt())
     }
 
     val webView = WebView(context).apply {
@@ -489,11 +588,130 @@ private fun createSecurePortalSwipeWebView(
             },
             onStateChanged = { section, loggedIn, isAdmin, title, requests ->
                 post { viewModel.onPortalStateSynced(section, loggedIn, isAdmin, title, requests) }
+            },
+            onScrollStateChanged = { canPull ->
+                webViewHolder.canPullToRefresh = canPull
             }
         )
         addJavascriptInterface(bridge, "DocPortalBridge")
 
+        val iframeInterceptClient = OkHttpClient.Builder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+
         webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(
+                view: WebView,
+                request: WebResourceRequest
+            ): WebResourceResponse? {
+                val uri = request.url ?: return null
+                if (request.isForMainFrame || !request.method.equals("GET", ignoreCase = true)) {
+                    return null
+                }
+                if (!PortalConfig.isAllowedPortalUrl(uri)) {
+                    return null
+                }
+                val path = uri.path?.lowercase().orEmpty()
+                if (!path.contains("raw.php")) {
+                    return null
+                }
+                return try {
+                    val url = uri.toString()
+                    val cookieManager = CookieManager.getInstance()
+                    val cookie = cookieManager.getCookie(url)
+                        ?: cookieManager.getCookie(PortalConfig.PORTAL_BASE_URL)
+                    val reqBuilder = Request.Builder().url(url).get()
+                    request.requestHeaders?.forEach { (k, v) ->
+                        if (!k.equals("Cookie", ignoreCase = true) &&
+                            !k.equals("Accept-Encoding", ignoreCase = true)
+                        ) {
+                            reqBuilder.header(k, v)
+                        }
+                    }
+                    if (!cookie.isNullOrBlank()) {
+                        reqBuilder.header("Cookie", cookie)
+                    }
+
+                    val resp = iframeInterceptClient.newCall(reqBuilder.build()).execute()
+                    resp.headers("Set-Cookie").forEach { setCookie ->
+                        cookieManager.setCookie(url, setCookie)
+                    }
+
+                    if (resp.code != 200) {
+                        resp.close()
+                        return null
+                    }
+
+                    val contentTypeHeader = resp.header("Content-Type").orEmpty()
+                    val mimeType = contentTypeHeader.substringBefore(';').trim().lowercase()
+                    if (mimeType != "text/html") {
+                        // Forward non-HTML subresource directly without double-fetching
+                        val bytes = resp.use { it.body?.bytes() } ?: return null
+                        val headers = mutableMapOf<String, String>()
+                        for (i in 0 until resp.headers.size) {
+                            val name = resp.headers.name(i)
+                            if (!name.equals("Content-Length", ignoreCase = true) &&
+                                !name.equals("Content-Encoding", ignoreCase = true) &&
+                                !name.equals("Transfer-Encoding", ignoreCase = true)
+                            ) {
+                                headers[name] = resp.headers.value(i)
+                            }
+                        }
+                        return WebResourceResponse(
+                            mimeType.ifBlank { "application/octet-stream" },
+                            "UTF-8",
+                            200,
+                            "OK",
+                            headers,
+                            ByteArrayInputStream(bytes)
+                        )
+                    }
+
+                    val rawHtml = resp.use { it.body?.string() } ?: return null
+                    val headers = mutableMapOf<String, String>()
+                    var cspKey: String? = null
+                    var cspVal: String? = null
+                    for (i in 0 until resp.headers.size) {
+                        val name = resp.headers.name(i)
+                        if (name.equals("Content-Length", ignoreCase = true) ||
+                            name.equals("Content-Encoding", ignoreCase = true) ||
+                            name.equals("Transfer-Encoding", ignoreCase = true)
+                        ) {
+                            continue
+                        }
+                        val value = resp.headers.value(i)
+                        if (name.equals("Content-Security-Policy", ignoreCase = true)) {
+                            cspKey = name
+                            cspVal = value
+                        } else {
+                            headers[name] = value
+                        }
+                    }
+
+                    val (modifiedHtml, updatedCsp) = PortalHardeningScripts.injectDocCleanupIntoHtml(
+                        html = rawHtml,
+                        cspHeader = cspVal
+                    )
+                    if (cspKey != null && updatedCsp != null) {
+                        headers[cspKey] = updatedCsp
+                    }
+
+                    WebResourceResponse(
+                        "text/html",
+                        "UTF-8",
+                        200,
+                        "OK",
+                        headers,
+                        ByteArrayInputStream(modifiedHtml.toByteArray(Charsets.UTF_8))
+                    )
+                } catch (_: Exception) {
+                    null
+                }
+            }
+
             override fun shouldOverrideUrlLoading(
                 view: WebView,
                 request: WebResourceRequest
@@ -532,6 +750,9 @@ private fun createSecurePortalSwipeWebView(
 
             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
+                webViewHolder.canPullToRefresh = false
+                val isViewPage = url?.contains("view.php", ignoreCase = true) == true
+                swipeLayout.isEnabled = !isViewPage
                 if (!url.isNullOrBlank()) {
                     viewModel.onPageStarted(url)
                 }
@@ -541,6 +762,11 @@ private fun createSecurePortalSwipeWebView(
                 super.onPageFinished(view, url)
                 CookieManager.getInstance().flush()
                 val loadedUrl = url.orEmpty()
+                val isViewPage = loadedUrl.contains("view.php", ignoreCase = true)
+                swipeLayout.isEnabled = !isViewPage
+                if (loadedUrl == PortalConfig.OFFLINE_ASSET_URL) {
+                    webViewHolder.canPullToRefresh = true
+                }
                 viewModel.onPageFinished(loadedUrl, view.canGoBack())
                 if (loadedUrl != PortalConfig.OFFLINE_ASSET_URL) {
                     view.evaluateJavascript(PortalHardeningScripts.PORTAL_SECURITY_JS, null)
@@ -611,7 +837,14 @@ private fun createSecurePortalSwipeWebView(
     }
 
     swipeLayout.addView(webView)
-    swipeLayout.setOnChildScrollUpCallback { _, _ -> webView.scrollY > 0 }
+    swipeLayout.setOnChildScrollUpCallback { _, _ ->
+        val currentUrl = webView.url.orEmpty()
+        val isViewPage = currentUrl.contains("view.php", ignoreCase = true)
+        isViewPage ||
+            !webViewHolder.canPullToRefresh ||
+            webView.scrollY > 0 ||
+            webView.canScrollVertically(-1)
+    }
     swipeLayout.setOnRefreshListener {
         if (isNetworkAvailable(context)) {
             viewModel.setRefreshing(true)
