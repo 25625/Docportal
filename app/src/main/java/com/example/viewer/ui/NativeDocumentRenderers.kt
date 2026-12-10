@@ -173,7 +173,8 @@ fun ImageNativeRenderer(
 @Composable
 fun SandboxedHtmlNativeRenderer(
     htmlContent: String,
-    onBlockedAction: () -> Unit
+    onBlockedAction: () -> Unit,
+    sourceUrl: String? = null
 ) {
     val webViewRef = remember { arrayOfNulls<WebView>(1) }
 
@@ -200,7 +201,7 @@ fun SandboxedHtmlNativeRenderer(
                 )
                 settings.apply {
                     javaScriptEnabled = true
-                    domStorageEnabled = false
+                    domStorageEnabled = sourceUrl != null
                     databaseEnabled = false
                     allowFileAccess = false
                     allowContentAccess = false
@@ -228,7 +229,11 @@ fun SandboxedHtmlNativeRenderer(
                         request: WebResourceRequest
                     ): Boolean {
                         val url = request.url?.toString().orEmpty()
-                        if (url.startsWith("about:blank")) {
+                        // The page's own inner frames (its tools) load normally.
+                        if (!request.isForMainFrame) {
+                            return false
+                        }
+                        if (url.startsWith("about:") || (sourceUrl != null && url == sourceUrl)) {
                             return false
                         }
                         // Web links (e.g. "Open in EDA Playground") open in the phone's browser;
@@ -251,14 +256,20 @@ fun SandboxedHtmlNativeRenderer(
                     }
                 }
 
-                // Load with about:blank base URL so no relative portal/file origins leak
-                loadDataWithBaseURL(
-                    "about:blank",
-                    htmlContent,
-                    "text/html",
-                    "UTF-8",
-                    null
-                )
+                if (sourceUrl != null) {
+                    // Straight from the portal: the portal's sandbox keeps the page away from
+                    // the login session, as in the browser.
+                    loadUrl(sourceUrl, mapOf(com.example.viewer.data.APP_VIEW_HEADER to "1"))
+                } else {
+                    // Older portals: show the fetched page with an about:blank base URL
+                    loadDataWithBaseURL(
+                        "about:blank",
+                        htmlContent,
+                        "text/html",
+                        "UTF-8",
+                        null
+                    )
+                }
                 webViewRef[0] = this
             }
         }

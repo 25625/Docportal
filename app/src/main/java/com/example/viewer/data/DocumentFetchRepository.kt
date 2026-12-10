@@ -145,6 +145,24 @@ class DocumentFetchRepository(
     ): DocumentLoadResult {
         // NEVER use dl=1 for HTML because view-only HTML users receive 403.
         val rawUrl = PortalConfig.buildRawUrl(slug, withDownloadFlag = false)
+
+        // Newer portals let the app open HTML pages directly (still sandboxed by the portal's
+        // Content-Security-Policy). Pages then work as in Chrome: their own inner frames
+        // (packed tools, blob:/data: frames) load and they have a real address.
+        val probe = executeAllowedGet(
+            url = rawUrl,
+            userAgent = userAgent,
+            referer = viewUrl,
+            extraHeaders = mapOf(APP_VIEW_HEADER to "1"),
+            headOnly = true
+        )
+        val direct = probe.use { it.isSuccessful && it.header("X-DocPortal-App-View") == "1" }
+        if (direct) {
+            return DocumentLoadResult.Success(
+                RenderedDocument.Html(title = title, htmlContent = "", sourceUrl = rawUrl)
+            )
+        }
+
         val response = executeAllowedGet(
             url = rawUrl,
             userAgent = userAgent,
@@ -437,7 +455,8 @@ class DocumentFetchRepository(
         userAgent: String,
         referer: String,
         extraHeaders: Map<String, String> = emptyMap(),
-        maxRedirects: Int = 3
+        maxRedirects: Int = 3,
+        headOnly: Boolean = false
     ): Response {
         var currentUrl = url
         var redirects = 0
@@ -454,8 +473,8 @@ class DocumentFetchRepository(
 
             val builder = Request.Builder()
                 .url(currentUrl)
-                .get()
                 .header("Referer", referer)
+            if (headOnly) builder.head() else builder.get()
 
             if (userAgent.isNotBlank()) {
                 builder.header("User-Agent", userAgent)

@@ -52,7 +52,9 @@ sealed interface RenderedDocument {
 
     data class Html(
         override val title: String,
-        val htmlContent: String
+        val htmlContent: String,
+        /** When set, the viewer loads the page from this portal address (sandboxed by the portal). */
+        val sourceUrl: String? = null
     ) : RenderedDocument {
         override val formatLabel: String = "HTML"
     }

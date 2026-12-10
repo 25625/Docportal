@@ -292,7 +292,8 @@ private fun DocumentViewerScreen(
 
                         is RenderedDocument.Html -> SandboxedHtmlNativeRenderer(
                             htmlContent = doc.htmlContent,
-                            onBlockedAction = { blockedNoticeCounter++ }
+                            onBlockedAction = { blockedNoticeCounter++ },
+                            sourceUrl = doc.sourceUrl
                         )
 
                         is RenderedDocument.Spreadsheet -> SpreadsheetTableNativeRenderer(
