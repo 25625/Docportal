@@ -18,6 +18,8 @@ object PortalHardeningScripts {
               var style = document.createElement('style');
               style.id = styleId;
               style.textContent = [
+                // The app's side menu replaces the portal's own top menu.
+                'header.bar nav { display: none !important; }',
                 'a[href*="dl=1"], a[href*="raw.php"], a[download], button[data-download], .pdfnote, .installbtn {',
                 '  display: none !important;',
                 '  visibility: hidden !important;',
@@ -100,66 +102,33 @@ object PortalHardeningScripts {
 
             function syncPortalState() {
               try {
-                var bodyText = (document.body ? document.body.innerText : '') || '';
-                var bodyLower = bodyText.toLowerCase();
-                var urlStr = (window.location.href || '').toLowerCase();
-                var hasPasswordInput = !!document.querySelector('input[type="password"]');
-
-                var navCandidates = document.querySelectorAll('a, button');
-                var hasLogout = false;
-                var hasPortalNav = false;
+                // The portal describes the logged-in user in <meta name="dp-user"> (newer portals).
+                var meta = document.querySelector('meta[name="dp-user"]');
+                var path = (window.location.pathname || '').toLowerCase();
+                var isLoggedIn = false;
                 var isAdmin = false;
-
-                for (var i = 0; i < navCandidates.length; i++) {
-                  var el = navCandidates[i];
-                  var txt = (el.innerText || '').trim().toLowerCase();
-                  var href = (el.getAttribute('href') || '').toLowerCase();
-                  if (href.indexOf('logout') !== -1 || txt === 'logout' || txt === 'log out' || txt === 'sign out') {
-                    hasLogout = true;
-                  }
-                  if (
-                    txt === 'overview' || txt === 'documents' || txt === 'account' ||
-                    txt === 'my documents' || href.indexOf('account') !== -1 || href.indexOf('documents') !== -1
-                  ) {
-                    hasPortalNav = true;
-                  }
-                  if (
-                    href.indexOf('users') !== -1 ||
-                    href.indexOf('admin') !== -1 ||
-                    href.indexOf('activity') !== -1 ||
-                    href.indexOf('audit') !== -1 ||
-                    txt === 'users' ||
-                    txt === 'activity log' ||
-                    txt === 'activity'
-                  ) {
-                    isAdmin = true;
-                  }
+                var requests = 0;
+                if (meta) {
+                  isLoggedIn = true;
+                  isAdmin = meta.getAttribute('data-admin') === '1';
+                  requests = parseInt(meta.getAttribute('data-requests') || '0', 10) || 0;
+                } else {
+                  isLoggedIn = !document.querySelector('input[type="password"]') && path.indexOf('login') === -1 && path.indexOf('install') === -1;
+                  isAdmin = !!document.querySelector('a[href*="admin/users"]');
                 }
-
-                var isLoginUrl = urlStr.indexOf('login') !== -1 || urlStr.indexOf('signin') !== -1;
-                var hasGreeting = bodyLower.indexOf('hello,') !== -1 || bodyLower.indexOf('shared with me') !== -1;
-                var isLoggedIn = !isLoginUrl && (hasLogout || hasPortalNav || hasGreeting || !hasPasswordInput);
+                if (path.indexOf('login.php') !== -1) isLoggedIn = false;
 
                 var section = 'overview';
-                if (urlStr.indexOf('account') !== -1 || urlStr.indexOf('profile') !== -1) {
-                  section = 'account';
-                } else if (urlStr.indexOf('activity') !== -1 || urlStr.indexOf('audit') !== -1 || urlStr.indexOf('log') !== -1) {
-                  section = 'activity';
-                } else if (urlStr.indexOf('user') !== -1 || urlStr.indexOf('admin') !== -1) {
-                  section = 'users';
-                } else if (urlStr.indexOf('page=doc') !== -1 || urlStr.indexOf('tab=doc') !== -1 || urlStr.indexOf('documents') !== -1 || urlStr.indexOf('access') !== -1) {
-                  section = 'documents';
-                } else {
-                  var activeEl = document.querySelector('.active, [aria-current="page"], .nav-link.active, .tab.active');
-                  var activeTxt = activeEl ? (activeEl.innerText || '').trim().toLowerCase() : '';
-                  if (activeTxt.indexOf('document') !== -1) section = 'documents';
-                  else if (activeTxt.indexOf('activity') !== -1 || activeTxt.indexOf('audit') !== -1) section = 'activity';
-                  else if (activeTxt.indexOf('user') !== -1 || activeTxt.indexOf('admin') !== -1) section = 'users';
-                  else if (activeTxt.indexOf('account') !== -1 || activeTxt.indexOf('profile') !== -1) section = 'account';
-                }
+                if (path.indexOf('/admin/users') !== -1) section = 'users';
+                else if (path.indexOf('/admin/groups') !== -1) section = 'groups';
+                else if (path.indexOf('/admin/log') !== -1) section = 'activity';
+                else if (path.indexOf('library.php') !== -1) section = 'library';
+                else if (path.indexOf('requests.php') !== -1) section = 'requests';
+                else if (path.indexOf('account.php') !== -1) section = 'account';
+                else if (/(dashboard|manage|edit|view)\.php/.test(path)) section = 'documents';
 
                 if (window.DocPortalBridge && window.DocPortalBridge.onPortalStateChanged) {
-                  window.DocPortalBridge.onPortalStateChanged(section, isLoggedIn, isAdmin, document.title || 'Document Portal');
+                  window.DocPortalBridge.onPortalStateChanged(section, isLoggedIn, isAdmin, document.title || 'Document Portal', requests);
                 }
               } catch (_) {}
             }
@@ -219,14 +188,7 @@ object PortalHardeningScripts {
                   return false;
                 }
 
-                if (isExternalUrl(href)) {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  if (window.DocPortalBridge && window.DocPortalBridge.notifyBlockedExternal) {
-                    window.DocPortalBridge.notifyBlockedExternal();
-                  }
-                  return false;
-                }
+                // Links outside the portal are not blocked: the app opens them in the phone's browser.
               }, true);
 
               // Override window.open so popups never escape the app
@@ -243,11 +205,8 @@ object PortalHardeningScripts {
                     }
                     return null;
                   }
-                  if (!isExternalUrl(String(url))) {
-                    window.location.href = String(url);
-                  } else if (window.DocPortalBridge && window.DocPortalBridge.notifyBlockedExternal) {
-                    window.DocPortalBridge.notifyBlockedExternal();
-                  }
+                  // Portal pages load here; other sites are handed to the phone's browser by the app.
+                  window.location.href = String(url);
                 }
                 return null;
               };
@@ -272,6 +231,10 @@ object PortalHardeningScripts {
                 account: ['account', 'profile', 'settings'],
                 logout: ['logout', 'log out', 'sign out']
               };
+              if (section === 'logout') {
+                var lf = document.querySelector('form[action*="logout"]');
+                if (lf) { lf.submit(); return true; }
+              }
               var targets = keywords[section] || [];
               var clickable = document.querySelectorAll('nav a, nav button, .nav a, .sidebar a, .menu a, header a, a, button');
               for (var k = 0; k < targets.length; k++) {
@@ -321,7 +284,8 @@ object PortalHardeningScripts {
             ['contextmenu', 'copy', 'cut', 'selectstart', 'dragstart'].forEach(function(evt) {
               document.addEventListener(evt, function(e) { e.preventDefault(); return false; }, true);
             });
-            window.open = function() { return null; };
+            // "Open in new tab" links (e.g. EDA Playground): the app opens them in the phone's browser.
+            window.open = function(u) { try { if (u) { window.location.href = String(u); } } catch (_) {} return null; };
           } catch (_) {}
         })();
     """.trimIndent()

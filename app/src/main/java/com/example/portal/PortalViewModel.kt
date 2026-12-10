@@ -10,9 +10,12 @@ import kotlinx.coroutines.flow.update
 enum class PortalSection {
     OVERVIEW,
     DOCUMENTS,
+    SPEC_LIBRARY,
+    REQUESTS,
+    ACCOUNT,
     USERS,
-    ACTIVITY_LOG,
-    ACCOUNT
+    GROUPS,
+    ACTIVITY_LOG
 }
 
 sealed interface JsDialogRequest {
@@ -39,6 +42,7 @@ data class PortalUiState(
     val isOffline: Boolean = false,
     val isLoggedIn: Boolean = false,
     val isAdmin: Boolean = false,
+    val requestsWaiting: Int = 0,
     val activeSection: PortalSection = PortalSection.OVERVIEW,
     val canGoBack: Boolean = false,
     val jsDialog: JsDialogRequest? = null,
@@ -92,25 +96,34 @@ class PortalViewModel : ViewModel() {
         }
     }
 
+    /**
+     * Called by the injected portal script after each page load. The portal tells the
+     * app who is logged in, whether they are an admin and how many access requests
+     * are waiting (a <meta name="dp-user"> tag); older portals fall back to page text.
+     */
     fun onPortalStateSynced(
         sectionName: String,
         isLoggedIn: Boolean,
         isAdmin: Boolean,
-        title: String
+        title: String,
+        requestsWaiting: Int
     ) {
         _uiState.update { state ->
-            // Preserve admin status across sub-pages while logged in; reset on sign-out
-            val resolvedAdmin = if (!isLoggedIn) false else (isAdmin || state.isAdmin)
+            val resolvedAdmin = isLoggedIn && isAdmin
             val section = when (sectionName.lowercase()) {
                 "documents" -> PortalSection.DOCUMENTS
-                "users" -> if (resolvedAdmin) PortalSection.USERS else PortalSection.OVERVIEW
-                "activity" -> if (resolvedAdmin) PortalSection.ACTIVITY_LOG else PortalSection.OVERVIEW
+                "library" -> PortalSection.SPEC_LIBRARY
+                "requests" -> PortalSection.REQUESTS
                 "account" -> PortalSection.ACCOUNT
+                "users" -> if (resolvedAdmin) PortalSection.USERS else PortalSection.OVERVIEW
+                "groups" -> if (resolvedAdmin) PortalSection.GROUPS else PortalSection.OVERVIEW
+                "activity" -> if (resolvedAdmin) PortalSection.ACTIVITY_LOG else PortalSection.OVERVIEW
                 else -> PortalSection.OVERVIEW
             }
             state.copy(
                 isLoggedIn = isLoggedIn,
                 isAdmin = resolvedAdmin,
+                requestsWaiting = if (isLoggedIn) requestsWaiting.coerceAtLeast(0) else 0,
                 activeSection = section,
                 pageTitle = title.ifBlank { "Document Portal" }
             )
@@ -126,6 +139,7 @@ class PortalViewModel : ViewModel() {
             it.copy(
                 isLoggedIn = false,
                 isAdmin = false,
+                requestsWaiting = 0,
                 activeSection = PortalSection.OVERVIEW
             )
         }

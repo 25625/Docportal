@@ -25,8 +25,14 @@ data class ViewMetadata(
     val kind: DocumentKind
 )
 
+/** A source specification linked to the document (shown with Open or Request access). */
+/** Header that asks raw.php for an in-app view of a document (no download). */
+const val APP_VIEW_HEADER = "X-DocPortal-App"
+
+data class SourceSpec(val slug: String, val title: String, val access: String)
+
 sealed interface DocumentLoadResult {
-    data class Success(val document: RenderedDocument) : DocumentLoadResult
+    data class Success(val document: RenderedDocument, val sources: List<SourceSpec> = emptyList()) : DocumentLoadResult
     data class AccessDenied(val message: String) : DocumentLoadResult
     data class SessionRequired(val message: String) : DocumentLoadResult
     data class Error(val message: String) : DocumentLoadResult
@@ -102,7 +108,8 @@ class DocumentFetchRepository(
 
             // Step 2: Fetch raw.php payload using the right endpoint & headers for the file type
             onStageChanged("content")
-            when (meta.kind) {
+            val sources = parseSourceSpecs(viewHtml)
+            val result = when (meta.kind) {
                 DocumentKind.HTML -> fetchHtmlDocument(slug, viewUrl, meta.title, userAgent)
                 DocumentKind.PDF -> fetchPdfDocument(slug, viewUrl, meta.title, userAgent)
                 DocumentKind.IMAGE -> fetchImageDocument(slug, viewUrl, meta, userAgent)
@@ -122,6 +129,7 @@ class DocumentFetchRepository(
                     RenderedDocument.LegacyNotice(meta.title, ".${meta.extensionHint ?: "bin"}")
                 )
             }
+            if (result is DocumentLoadResult.Success) result.copy(sources = sources) else result
         } catch (e: IOException) {
             DocumentLoadResult.Error(e.message ?: "Network error while loading document.")
         } catch (e: Exception) {
@@ -129,38 +137,21 @@ class DocumentFetchRepository(
         }
     }
 
+    /**
+     * HTML documents open in the portal's own viewer page (view.php) inside the main screen,
+     * exactly as in Chrome: the page runs in the portal's sandboxed frame, so pages that load
+     * their tools into inner frames work. view.php has already checked access at this point.
+     */
+    @Suppress("UNUSED_PARAMETER")
     private fun fetchHtmlDocument(
         slug: String,
         viewUrl: String,
         title: String,
         userAgent: String
     ): DocumentLoadResult {
-        // NEVER use dl=1 for HTML because view-only HTML users receive 403.
-        val rawUrl = PortalConfig.buildRawUrl(slug, withDownloadFlag = false)
-        val response = executeAllowedGet(
-            url = rawUrl,
-            userAgent = userAgent,
-            referer = viewUrl,
-            extraHeaders = mapOf(
-                "Sec-Fetch-Dest" to "iframe",
-                "Sec-Fetch-Mode" to "navigate",
-                "Accept" to "text/html,application/xhtml+xml,*/*;q=0.8"
-            )
+        return DocumentLoadResult.Success(
+            RenderedDocument.Html(title = title, htmlContent = "", openInPortalUrl = viewUrl)
         )
-        return response.use { res ->
-            if (res.code == 401 || res.code == 403) {
-                return@use DocumentLoadResult.AccessDenied(
-                    "Access denied (HTTP ${res.code}) while fetching HTML document."
-                )
-            }
-            if (!res.isSuccessful) {
-                return@use DocumentLoadResult.Error("Failed to load HTML document (HTTP ${res.code}).")
-            }
-            val html = res.body?.string().orEmpty()
-            DocumentLoadResult.Success(
-                RenderedDocument.Html(title = title, htmlContent = html)
-            )
-        }
     }
 
     private fun fetchPdfDocument(
@@ -238,12 +229,25 @@ class DocumentFetchRepository(
         userAgent: String,
         onStageChanged: (String) -> Unit
     ): DocumentLoadResult {
-        val rawUrl = PortalConfig.buildRawUrl(slug, withDownloadFlag = true)
-        val response = executeAllowedGet(
-            url = rawUrl,
+        // Ask the portal for an in-app view first (allowed for view-only access, e.g. specifications);
+        // portals without that mode answer with the viewer page instead, so fall back to the download link.
+        val inline = executeAllowedGet(
+            url = PortalConfig.buildRawUrl(slug, withDownloadFlag = false),
             userAgent = userAgent,
-            referer = viewUrl
+            referer = viewUrl,
+            extraHeaders = mapOf(APP_VIEW_HEADER to "1")
         )
+        val inlineType = inline.header("Content-Type").orEmpty().lowercase(Locale.US)
+        val response = if (inline.isSuccessful && !inlineType.startsWith("text/html")) {
+            inline
+        } else {
+            inline.close()
+            executeAllowedGet(
+                url = PortalConfig.buildRawUrl(slug, withDownloadFlag = true),
+                userAgent = userAgent,
+                referer = viewUrl
+            )
+        }
         return response.use { res ->
             if (res.code == 401 || res.code == 403) {
                 return@use DocumentLoadResult.AccessDenied(
@@ -279,7 +283,7 @@ class DocumentFetchRepository(
             url = rawUrl,
             userAgent = userAgent,
             referer = viewUrl,
-            extraHeaders = mapOf("Sec-Fetch-Dest" to "iframe")
+            extraHeaders = mapOf("Sec-Fetch-Dest" to "iframe", APP_VIEW_HEADER to "1")
         )
         response.use { res ->
             if (res.code == 401 || res.code == 403) {
@@ -326,7 +330,7 @@ class DocumentFetchRepository(
                 }
                 DocumentKind.HTML -> {
                     DocumentLoadResult.Success(
-                        RenderedDocument.Html(resolvedTitle, String(bytes, Charsets.UTF_8))
+                        RenderedDocument.Html(resolvedTitle, "", openInPortalUrl = viewUrl)
                     )
                 }
                 else -> parsePayloadForKind(detectedKind, resolvedTitle, bytes, ext)
@@ -416,7 +420,8 @@ class DocumentFetchRepository(
         userAgent: String,
         referer: String,
         extraHeaders: Map<String, String> = emptyMap(),
-        maxRedirects: Int = 3
+        maxRedirects: Int = 3,
+        headOnly: Boolean = false
     ): Response {
         var currentUrl = url
         var redirects = 0
@@ -433,8 +438,8 @@ class DocumentFetchRepository(
 
             val builder = Request.Builder()
                 .url(currentUrl)
-                .get()
                 .header("Referer", referer)
+            if (headOnly) builder.head() else builder.get()
 
             if (userAgent.isNotBlank()) {
                 builder.header("User-Agent", userAgent)
@@ -492,13 +497,28 @@ class DocumentFetchRepository(
         return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
     }
 
+    /** Reads the source specifications listed on view.php (data-src-* attributes). */
+    private fun parseSourceSpecs(html: String): List<SourceSpec> {
+        val tag = Regex("<[^>]*data-src-slug=\"([a-z0-9-]{1,60})\"[^>]*>", RegexOption.IGNORE_CASE)
+        fun attr(t: String, name: String): String =
+            Regex(name + "=\"([^\"]*)\"", RegexOption.IGNORE_CASE).find(t)?.groupValues?.getOrNull(1).orEmpty()
+        return tag.findAll(html).map { m ->
+            val t = m.value
+            SourceSpec(
+                slug = m.groupValues[1],
+                title = android.text.Html.fromHtml(attr(t, "data-src-title"), android.text.Html.FROM_HTML_MODE_LEGACY).toString(),
+                access = attr(t, "data-src-access").ifBlank { "request" }
+            )
+        }.distinctBy { it.slug }.toList()
+    }
+
     private fun parseViewPageMetadata(slug: String, html: String): ViewMetadata {
         // 1. Extract title from <h1>, <h2>, or <title>
         val h1 = Regex("<h1[^>]*>(.*?)</h1>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
             .find(html)?.groupValues?.getOrNull(1)?.let(::stripHtmlTags)
         val titleTag = Regex("<title[^>]*>(.*?)</title>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
             .find(html)?.groupValues?.getOrNull(1)?.let(::stripHtmlTags)
-            ?.replace(Regex("\\s*[—–\\-|]\\s*Document Portal.*$", RegexOption.IGNORE_CASE), "")
+            ?.replace(Regex("\\s*[—–\\-|·]\\s*Document Portal.*$", RegexOption.IGNORE_CASE), "")
             ?.trim()
 
         val rawTitle = listOfNotNull(h1, titleTag)
