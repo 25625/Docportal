@@ -137,56 +137,21 @@ class DocumentFetchRepository(
         }
     }
 
+    /**
+     * HTML documents open in the portal's own viewer page (view.php) inside the main screen,
+     * exactly as in Chrome: the page runs in the portal's sandboxed frame, so pages that load
+     * their tools into inner frames work. view.php has already checked access at this point.
+     */
+    @Suppress("UNUSED_PARAMETER")
     private fun fetchHtmlDocument(
         slug: String,
         viewUrl: String,
         title: String,
         userAgent: String
     ): DocumentLoadResult {
-        // NEVER use dl=1 for HTML because view-only HTML users receive 403.
-        val rawUrl = PortalConfig.buildRawUrl(slug, withDownloadFlag = false)
-
-        // Newer portals let the app open HTML pages directly (still sandboxed by the portal's
-        // Content-Security-Policy). Pages then work as in Chrome: their own inner frames
-        // (packed tools, blob:/data: frames) load and they have a real address.
-        val probe = executeAllowedGet(
-            url = rawUrl,
-            userAgent = userAgent,
-            referer = viewUrl,
-            extraHeaders = mapOf(APP_VIEW_HEADER to "1"),
-            headOnly = true
+        return DocumentLoadResult.Success(
+            RenderedDocument.Html(title = title, htmlContent = "", openInPortalUrl = viewUrl)
         )
-        val direct = probe.use { it.isSuccessful && it.header("X-DocPortal-App-View") == "1" }
-        if (direct) {
-            return DocumentLoadResult.Success(
-                RenderedDocument.Html(title = title, htmlContent = "", sourceUrl = rawUrl)
-            )
-        }
-
-        val response = executeAllowedGet(
-            url = rawUrl,
-            userAgent = userAgent,
-            referer = viewUrl,
-            extraHeaders = mapOf(
-                "Sec-Fetch-Dest" to "iframe",
-                "Sec-Fetch-Mode" to "navigate",
-                "Accept" to "text/html,application/xhtml+xml,*/*;q=0.8"
-            )
-        )
-        return response.use { res ->
-            if (res.code == 401 || res.code == 403) {
-                return@use DocumentLoadResult.AccessDenied(
-                    "Access denied (HTTP ${res.code}) while fetching HTML document."
-                )
-            }
-            if (!res.isSuccessful) {
-                return@use DocumentLoadResult.Error("Failed to load HTML document (HTTP ${res.code}).")
-            }
-            val html = res.body?.string().orEmpty()
-            DocumentLoadResult.Success(
-                RenderedDocument.Html(title = title, htmlContent = html)
-            )
-        }
     }
 
     private fun fetchPdfDocument(
@@ -365,7 +330,7 @@ class DocumentFetchRepository(
                 }
                 DocumentKind.HTML -> {
                     DocumentLoadResult.Success(
-                        RenderedDocument.Html(resolvedTitle, String(bytes, Charsets.UTF_8))
+                        RenderedDocument.Html(resolvedTitle, "", openInPortalUrl = viewUrl)
                     )
                 }
                 else -> parsePayloadForKind(detectedKind, resolvedTitle, bytes, ext)

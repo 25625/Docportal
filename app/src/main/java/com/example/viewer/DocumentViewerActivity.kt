@@ -121,6 +121,20 @@ class DocumentViewerActivity : ComponentActivity() {
                 controller.isAppearanceLightNavigationBars = !isDark
             }
 
+            // HTML documents are shown by the portal's own viewer page in the main screen.
+            val portalPage = ((uiState as? DocumentViewerUiState.Ready)?.document as? RenderedDocument.Html)?.openInPortalUrl
+            LaunchedEffect(portalPage) {
+                if (portalPage != null) {
+                    startActivity(
+                        Intent(this@DocumentViewerActivity, MainActivity::class.java).apply {
+                            data = Uri.parse(portalPage)
+                            addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                        }
+                    )
+                    finish()
+                }
+            }
+
             DocumentPortalTheme(darkTheme = isDark) {
                 DocumentViewerScreen(
                     uiState = uiState,

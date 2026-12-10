@@ -125,7 +125,7 @@ object PortalHardeningScripts {
                 else if (path.indexOf('library.php') !== -1) section = 'library';
                 else if (path.indexOf('requests.php') !== -1) section = 'requests';
                 else if (path.indexOf('account.php') !== -1) section = 'account';
-                else if (/(dashboard|manage|edit)\.php/.test(path)) section = 'documents';
+                else if (/(dashboard|manage|edit|view)\.php/.test(path)) section = 'documents';
 
                 if (window.DocPortalBridge && window.DocPortalBridge.onPortalStateChanged) {
                   window.DocPortalBridge.onPortalStateChanged(section, isLoggedIn, isAdmin, document.title || 'Document Portal', requests);

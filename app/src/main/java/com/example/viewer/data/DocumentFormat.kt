@@ -54,7 +54,9 @@ sealed interface RenderedDocument {
         override val title: String,
         val htmlContent: String,
         /** When set, the viewer loads the page from this portal address (sandboxed by the portal). */
-        val sourceUrl: String? = null
+        val sourceUrl: String? = null,
+        /** When set, the page opens in the portal's own viewer page in the main screen, as in Chrome. */
+        val openInPortalUrl: String? = null
     ) : RenderedDocument {
         override val formatLabel: String = "HTML"
     }
